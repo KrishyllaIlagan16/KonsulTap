@@ -2,34 +2,40 @@ const nodemailer = require('nodemailer');
 const { mail } = require('../config/env');
 const { pool } = require('../config/db');
 
+// Direct SSL on port 465 skips STARTTLS negotiation and is noticeably faster on serverless (Vercel)
 const transport = mail.user && mail.pass
-  ? nodemailer.createTransport({ service: 'gmail', auth: { user: mail.user, pass: mail.pass }, connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 20000 })
+  ? nodemailer.createTransport({ host: 'smtp.gmail.com', port: 465, secure: true, auth: { user: mail.user, pass: mail.pass }, connectionTimeout: 6000, greetingTimeout: 6000, socketTimeout: 12000 })
   : null;
 
-/** Tries to deliver one stored email and records the result. Never throws. */
-async function deliver(id, m) {
-  let ok = false, note;
-  if (!transport) note = 'Email is not set up yet: add MAIL_USER and MAIL_APP_PASSWORD to .env. It will be sent automatically once set up.';
-  else {
-    try {
-      await transport.sendMail({ from: `"KonsulTap - Batangas Medical Center" <${mail.user}>`, to: m.to, subject: m.subject, text: m.body, html: m.html || undefined });
-      ok = true; note = 'Sent from ' + mail.user;
-    } catch (e) { note = 'Email failed (will retry automatically): ' + e.message; }
+/** Sends one email via SMTP without extra DB round-trips. Never throws. */
+async function smtpSend(m) {
+  if (!transport) return { ok: false, note: 'Email is not set up yet: add MAIL_USER and MAIL_APP_PASSWORD to .env. It will be sent automatically once set up.' };
+  try {
+    await transport.sendMail({ from: `"KonsulTap" <${mail.user}>`, to: m.to, subject: m.subject, text: m.body, html: m.html || undefined });
+    return { ok: true, note: 'Sent from ' + mail.user };
+  } catch (e) {
+    return { ok: false, note: 'Email failed: ' + e.message };
   }
+}
+
+/** Tries to deliver one already-stored outbox email and records the result. Never throws. */
+async function deliver(id, m) {
+  const { ok, note } = await smtpSend(m);
   try { await pool.query('UPDATE emails SET delivered = ?, note = ?, attempts = attempts + ?, last_attempt_at = NOW() WHERE id = ?', [ok ? 1 : 0, note.slice(0, 250), transport ? 1 : 0, id]); } catch {}
   return { ok, note, id };
 }
 
-/** Saves the email in the `emails` table (the outbox) and sends it immediately. */
+/** Sends immediately via SMTP and records the result in a single outbox INSERT (faster than INSERT + UPDATE). */
 async function sendMail({ to, subject, body, html = null, kind = 'general', appointmentId = null, sensitive = false }) {
+  const { ok, note } = await smtpSend({ to, subject, body, html });
   let id = null;
   try {
-    // sensitive = contains a secret link: the outbox keeps only a note (not the link), and it is never retried or resent
-    id = (await pool.query('INSERT INTO emails (to_addr, subject, body, html, kind, appointment_id, delivered, attempts, note) VALUES (?,?,?,?,?,?,0,?,?)',
-      [to, subject, sensitive ? '[Content hidden for security: contains a private link]' : body, sensitive ? null : html, kind, appointmentId, sensitive ? 5 : 0, 'Queued']))[0].insertId;
-  } catch { /* outbox write failed: still try to send */ }
-  if (!id) return transport ? deliver(0, { to, subject, body, html }) : { ok: false, note: 'Email is not set up yet.', id: null };
-  return deliver(id, { to, subject, body, html });
+    id = (await pool.query(
+      'INSERT INTO emails (to_addr, subject, body, html, kind, appointment_id, delivered, attempts, note, last_attempt_at) VALUES (?,?,?,?,?,?,?,?,?,NOW())',
+      [to, subject, sensitive ? '[Content hidden for security: contains a private link]' : body, sensitive ? null : html, kind, appointmentId, ok ? 1 : 0, sensitive ? 5 : (transport ? 1 : 0), note.slice(0, 250)]
+    ))[0].insertId;
+  } catch { /* outbox write failed: email result still returned */ }
+  return { ok, note, id };
 }
 
 /** Called by a background job: re-sends emails that failed (or were queued before email was set up). */

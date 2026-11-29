@@ -71,7 +71,7 @@ router.post('/admin/doctors', admin, wrap(async (req, res) => {
   const typedPw = typeof b.password === 'string' ? b.password : '';
   if (name.length < 2 || !room || !deptId) throw new HttpError(400, 'Enter the name, department and room.');
   if (!email || !EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email address so we can send the doctor their ID and temporary password.');
-  const [dupEmail] = await q('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1', [email]);
+  const [dupEmail] = await q('SELECT id FROM users WHERE LOWER(email) = ? AND active = 1 LIMIT 1', [email]);
   if (dupEmail) throw new HttpError(409, 'This email is already registered.');
 
   let tempPassword = typedPw;
@@ -99,13 +99,16 @@ router.post('/admin/doctors', admin, wrap(async (req, res) => {
     } catch (e) { if (e.code !== 'ER_DUP_ENTRY') throw e; }
   }
   if (!created) throw new HttpError(500, 'Could not add the doctor. Please try again.');
-  await audit(req, 'doctor_create', 'doctor', created.id, name);
 
   const doctorCode = created.username.toUpperCase();
   const host = req.headers['x-forwarded-host'] || req.headers.host || '';
   const baseUrl = process.env.VERCEL && /^https?:\/\/(localhost|127\.0\.0\.1)\b/i.test(appUrl) && host ? `https://${host}` : appUrl;
   const mail = doctorCredentialsEmail({ name, doctorId: doctorCode, tempPassword, loginUrl: `${baseUrl}/#/portal/staff-login`, forgotUrl: `${baseUrl}/#/forgot/doctor` });
-  const sent = await sendMail({ to: email, subject: mail.subject, body: mail.text, html: mail.html, kind: 'invite', sensitive: true });
+  // Run audit log + email send in parallel to minimize response wait time
+  const [, sent] = await Promise.all([
+    audit(req, 'doctor_create', 'doctor', created.id, name),
+    sendMail({ to: email, subject: mail.subject, body: mail.text, html: mail.html, kind: 'invite', sensitive: true })
+  ]);
   res.status(201).json({ id: created.id, doctor_code: doctorCode, has_password: true, emailed: sent.ok, email_note: sent.note });
 }));
 
@@ -140,7 +143,7 @@ router.put('/admin/doctors/:id', admin, wrap(async (req, res) => {
   res.json({ ok: true, reassigned });
 }));
 
-// ---- deactivate / reactivate (also disables / enables the login) ----
+// ---- deactivate (removes doctor from KonsulTap & frees their email for reuse) / reactivate ----
 router.post('/admin/doctors/:id/active', admin, wrap(async (req, res) => {
   const id = Number(req.params.id), active = (req.body || {}).active !== false && (req.body || {}).active !== 0, doc = await docRow(id);
   if (!doc) throw new HttpError(404, 'Doctor not found.');
@@ -149,13 +152,25 @@ router.post('/admin/doctors/:id/active', admin, wrap(async (req, res) => {
     const e = new HttpError(409, `This doctor has ${booked.length} upcoming appointment(s). They will be moved to another doctor or the patients will be asked to reschedule.`);
     e.extra = { requires_confirm: true, conflicts: booked.length }; throw e;
   }
+  if (!active) {
+    // Reassign any upcoming patients first while the doctor record still exists for email details
+    const reassigned = booked.length ? await reassignAppts({ ...doc, on_duty: 0 }, booked, 'inactive') : null;
+    await tx(async c => {
+      const [urows] = await c.query("SELECT id FROM users WHERE role = 'doctor' AND ref_id = ?", [id]);
+      if (urows.length) await c.query('DELETE FROM password_resets WHERE user_id IN (?)', [urows.map(u => u.id)]);
+      await c.query('DELETE FROM doctor_leave WHERE doctor_id = ?', [id]);
+      await c.query("DELETE FROM users WHERE role = 'doctor' AND ref_id = ?", [id]);
+      await c.query('DELETE FROM doctors WHERE id = ?', [id]);
+    });
+    await audit(req, 'doctor_deactivate', 'doctor', id, doc.name);
+    return res.json({ ok: true, active: false, removed: true, reassigned });
+  }
   await tx(async c => {
-    await c.query('UPDATE doctors SET on_duty = ? WHERE id = ?', [active ? 1 : 0, id]);
-    await c.query("UPDATE users SET active = ? WHERE role = 'doctor' AND ref_id = ?", [active ? 1 : 0, id]);
+    await c.query('UPDATE doctors SET on_duty = 1 WHERE id = ?', [id]);
+    await c.query("UPDATE users SET active = 1 WHERE role = 'doctor' AND ref_id = ?", [id]);
   });
-  const reassigned = booked.length ? await reassignAppts({ ...doc, on_duty: 0 }, booked, 'inactive') : null;
-  await audit(req, active ? 'doctor_activate' : 'doctor_deactivate', 'doctor', id, doc.name);
-  res.json({ ok: true, active, reassigned });
+  await audit(req, 'doctor_activate', 'doctor', id, doc.name);
+  res.json({ ok: true, active: true, reassigned: null });
 }));
 
 // ---- (re)send the "create your password" link ----

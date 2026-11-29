@@ -119,6 +119,8 @@ router.put('/doctor/profile', requireRole('doctor'), wrap(async (req, res) => {
   const email = clean(b.email, 190).toLowerCase();
   if (!specialization) throw new HttpError(400, 'Please select a specialization.');
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Enter a valid email address.');
+  const [dup] = await q('SELECT id FROM users WHERE LOWER(email) = ? AND id <> ? AND active = 1 LIMIT 1', [email, req.user.id]);
+  if (dup) throw new HttpError(409, 'This email is already registered to another account.');
   await q('UPDATE doctors SET contact = ?, specialization = ? WHERE id = ?', [contact, specialization, req.user.ref_id]);
   await q("UPDATE users SET email = ? WHERE role = 'doctor' AND ref_id = ?", [email, req.user.ref_id]);
   await audit(req, 'doctor_profile_update', 'doctor', req.user.ref_id);

@@ -972,8 +972,8 @@ async function withConfirm(call) {
 const moveNote = r => r && r.reassigned ? ` ${r.reassigned.moved} patient(s) moved to another doctor, ${r.reassigned.unassigned} asked to reschedule (all emailed).` : '';
 async function toggleDoctor(d) {
   const active = !d.on_duty;
-  if (!confirm(active ? `Reactivate ${d.name}? They can be booked and sign in again.` : `Deactivate ${d.name}? They will be hidden from booking and cannot sign in.`)) return;
-  try { const r = await withConfirm(x => api(`/admin/doctors/${d.id}/active`, 'POST', { active, ...x })); toast((active ? 'Doctor reactivated.' : 'Doctor deactivated.') + moveNote(r), 8000); await refreshDoctorsCache(); loadDocList(); }
+  if (!confirm(active ? `Reactivate ${d.name}? They can be booked and sign in again.` : `Deactivate and remove ${d.name} from KonsulTap? Their login will be removed and their email address can be reused.`)) return;
+  try { const r = await withConfirm(x => api(`/admin/doctors/${d.id}/active`, 'POST', { active, ...x })); toast((active ? 'Doctor reactivated.' : 'Doctor removed from KonsulTap. Their email is now free to reuse.') + moveNote(r), 8000); await refreshDoctorsCache(); loadDocList(); }
   catch (x) { toast(x.message, 7000); }
 }
 function docForm(d) {
