@@ -127,24 +127,11 @@ function showPortal(p) {
   if (p === 'patient') initGoogle();
 }
 function showStaff(p) {
-  p = ['admin', 'admin-register'].includes(p) ? p : 'doctor';
-  const tab = p === 'doctor' ? 'doctor' : 'admin';
+  p = p === 'admin' ? 'admin' : 'doctor';
   $$('#portal form').forEach(f => f.classList.toggle('hidden', f.dataset.portal !== p));
-  $$('#staffTabs button').forEach(b => { b.classList.toggle('on', b.dataset.p === tab); b.setAttribute('aria-pressed', String(b.dataset.p === tab)); });
+  $$('#staffTabs button').forEach(b => { b.classList.toggle('on', b.dataset.p === p); b.setAttribute('aria-pressed', String(b.dataset.p === p)); });
 }
 $('#staffTabs').onclick = e => { const b = e.target.closest('button'); if (b) go('portal/staff-login/' + b.dataset.p); };
-$('#fAdminRegister').onsubmit = e => {
-  e.preventDefault(); const f = e.target, m = $('.msg', f);
-  m.className = 'msg'; m.textContent = '';
-  if (f.password.value !== f.confirm.value) { m.className = 'msg err'; m.textContent = 'The passwords do not match.'; f.confirm.focus(); return; }
-  busy(submitBtn(f), async () => {
-    try {
-      const v = Object.fromEntries(new FormData(f));
-      const r = await api('/admin/register', 'POST', v);
-      f.reset(); afterLogin(r);
-    } catch (x) { m.className = 'msg err'; m.textContent = x.message; toast(x.message, 6000); }
-  });
-};
 async function afterLogin(r) {
   ME = r.user; meLoaded = true;
   if (ME.role === 'patient') api('/my/appointments').then(l => { myIds = new Set(l.map(a => a.id)); }).catch(() => {}); else myIds = new Set();
