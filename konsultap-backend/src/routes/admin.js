@@ -1,6 +1,7 @@
 /* Admin management of doctors and their schedules. Every route is admin-only and every change is written to the audit log.
    Doctors are never deleted (their history must stay): they are deactivated instead. */
 const router = require('express').Router();
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { q, tx } = require('../config/db');
 const { tz, appUrl, inviteTokenHours } = require('../config/env');
@@ -11,9 +12,12 @@ const { parseSchedule } = require('../utils/schedule');
 const { reassignAppts } = require('../utils/slots');
 const { createToken } = require('../utils/resetTokens');
 const { checkPassword } = require('../utils/password');
-const { doctorInviteEmail } = require('../utils/emailTemplates');
+const { doctorInviteEmail, doctorCredentialsEmail } = require('../utils/emailTemplates');
 const { sendMail } = require('../utils/mailer');
 const { audit } = require('../utils/audit');
+
+const TEMP_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+const makeTempPassword = () => 'KT-' + Array.from({ length: 8 }, () => TEMP_CHARS[crypto.randomInt(TEMP_CHARS.length)]).join('');
 
 const admin = requireRole('admin');
 const docRow = async id => (await q('SELECT * FROM doctors WHERE id = ?', [id]))[0];
@@ -60,20 +64,28 @@ router.get('/admin/doctors', admin, wrap(async (req, res) => {
   res.json(rows.map(r => ({ ...shape(r), doctor_code: r.username ? r.username.toUpperCase() : null })));
 }));
 
-// ---- add a doctor: creates the doctor and login account with required initial password (email is optional) ----
+// ---- add a doctor: requires email, creates login with a temporary password (auto-generated if blank), and emails Doctor ID + temporary password ----
 router.post('/admin/doctors', admin, wrap(async (req, res) => {
   const b = req.body || {};
   const name = clean(b.name, 120), room = clean(b.room, 30), email = clean(b.email, 190).toLowerCase(), deptId = Number(b.dept_id);
-  const password = typeof b.password === 'string' ? b.password : '';
+  const typedPw = typeof b.password === 'string' ? b.password : '';
   if (name.length < 2 || !room || !deptId) throw new HttpError(400, 'Enter the name, department and room.');
-  if (email && !EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email address.');
-  if (!password) throw new HttpError(400, 'Set an initial password for the doctor (at least 8 characters).');
-  if (typeof b.confirm === 'string' && b.confirm !== password) throw new HttpError(400, 'The passwords do not match.');
-  const pwProblem = checkPassword(password, { email, name });
-  if (pwProblem) throw new HttpError(400, pwProblem);
+  if (!email || !EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email address so we can send the doctor their ID and temporary password.');
+  const [dupEmail] = await q('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1', [email]);
+  if (dupEmail) throw new HttpError(409, 'This email is already registered.');
+
+  let tempPassword = typedPw;
+  if (tempPassword) {
+    if (typeof b.confirm === 'string' && b.confirm !== tempPassword) throw new HttpError(400, 'The passwords do not match.');
+    const pwProblem = checkPassword(tempPassword, { email, name });
+    if (pwProblem) throw new HttpError(400, pwProblem);
+  } else {
+    tempPassword = makeTempPassword();
+  }
+
   const sched = parseSchedule(b);
   if (!(await q('SELECT id FROM departments WHERE id = ?', [deptId])).length) throw new HttpError(400, 'Choose a department.');
-  const hash = await bcrypt.hash(password, 10);
+  const hash = await bcrypt.hash(tempPassword, 10);
   let created = null;
   for (let i = 0; i < 5 && !created; i++) {                      // new id = highest + 1; retry if two admins add at the same moment
     try {
@@ -81,14 +93,20 @@ router.post('/admin/doctors', admin, wrap(async (req, res) => {
         const [[mx]] = await c.query('SELECT COALESCE(MAX(id), 0) + 1 AS n FROM doctors');
         await c.query('INSERT INTO doctors (id, name, dept_id, room, days, shift, start_hour, end_hour, on_duty) VALUES (?,?,?,?,?,?,?,?,1)', [mx.n, name, deptId, room, sched.days, sched.shift, sched.start_hour, sched.end_hour]);
         const username = 'd' + String(mx.n).padStart(3, '0');
-        await c.query("INSERT INTO users (role, username, name, email, password_hash, ref_id) VALUES ('doctor',?,?,?,?,?)", [username, name, email || null, hash, mx.n]);
+        await c.query("INSERT INTO users (role, username, name, email, password_hash, ref_id) VALUES ('doctor',?,?,?,?,?)", [username, name, email, hash, mx.n]);
         return { id: mx.n, username };
       });
     } catch (e) { if (e.code !== 'ER_DUP_ENTRY') throw e; }
   }
   if (!created) throw new HttpError(500, 'Could not add the doctor. Please try again.');
   await audit(req, 'doctor_create', 'doctor', created.id, name);
-  res.status(201).json({ id: created.id, doctor_code: created.username.toUpperCase(), has_password: true });
+
+  const doctorCode = created.username.toUpperCase();
+  const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+  const baseUrl = process.env.VERCEL && /^https?:\/\/(localhost|127\.0\.0\.1)\b/i.test(appUrl) && host ? `https://${host}` : appUrl;
+  const mail = doctorCredentialsEmail({ name, doctorId: doctorCode, tempPassword, loginUrl: `${baseUrl}/#/portal/staff-login`, forgotUrl: `${baseUrl}/#/forgot/doctor` });
+  const sent = await sendMail({ to: email, subject: mail.subject, body: mail.text, html: mail.html, kind: 'invite', sensitive: true });
+  res.status(201).json({ id: created.id, doctor_code: doctorCode, has_password: true, emailed: sent.ok, email_note: sent.note });
 }));
 
 // ---- edit details and schedule. If the new schedule leaves booked patients without a doctor, the admin must confirm first. ----

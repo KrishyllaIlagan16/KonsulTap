@@ -131,4 +131,33 @@ This is an automated message from KonsulTap.`;
   return { subject, text, html };
 }
 
-module.exports = { confirmationEmail, passwordResetEmail, passwordChangedEmail, doctorInviteEmail, ARRIVE_NOTE, esc };
+/** Welcome email for a newly added doctor: sends their Doctor ID and temporary password, plus a note to change it via Forgot Password or Profile. */
+function doctorCredentialsEmail({ name, doctorId, tempPassword, loginUrl, forgotUrl }) {
+  const subject = 'Your KonsulTap Doctor Account & Temporary Password';
+  const text = `Dear ${name},
+
+Your doctor account on KonsulTap has been created.
+
+Doctor ID: ${doctorId}
+Temporary Password: ${tempPassword}
+
+Sign in here: ${loginUrl}
+
+For your security, please set your own password right away by clicking "Forgot your password?" (${forgotUrl}) or updating it inside your Doctor Profile after signing in.
+
+This is an automated message from KonsulTap.`;
+  const html = `<!DOCTYPE html><html lang="en"><body style="margin:0;background:#f4f7f3;font-family:Arial,Helvetica,sans-serif"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:24px 12px"><tr><td align="center">
+<table role="presentation" width="100%" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #d7e0d9">
+<tr><td style="background:#0d6b3f;padding:20px 24px;border-bottom:4px solid #f2d900"><div style="color:#ffffff;font-size:20px;font-weight:700">Welcome to KonsulTap</div><div style="color:#d9efe2;font-size:13px">Doctor Account Credentials</div></td></tr>
+<tr><td style="padding:24px;color:#15251c;font-size:15px;line-height:1.5"><p style="margin:0 0 12px">Dear ${esc(name)},</p><p style="margin:0 0 14px">Your doctor account on KonsulTap is ready. Use the credentials below to sign in:</p>
+<div style="background:#eef7f1;border:1px solid #cfe3d5;border-radius:10px;padding:14px 18px;margin:0 0 18px">
+  <div style="margin:0 0 8px"><span style="color:#5a6b61;font-size:13px">Doctor ID</span><br><b style="font-size:19px;letter-spacing:1px;color:#063a24">${esc(doctorId)}</b></div>
+  <div><span style="color:#5a6b61;font-size:13px">Temporary Password</span><br><b style="font-size:18px;letter-spacing:.5px;color:#063a24">${esc(tempPassword)}</b></div>
+</div>
+<p style="margin:0 0 16px"><a href="${esc(loginUrl)}" style="background:#0d6b3f;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-weight:700;display:inline-block">Open Doctor Sign-In</a></p>
+<p style="margin:0 0 10px;font-size:13px;color:#5a6b61">Want to set your own password right away? Use <a href="${esc(forgotUrl)}" style="color:#0d6b3f;font-weight:700">Forgot your password?</a> or change it inside your Doctor Profile after signing in.</p>
+<p style="margin:0;font-size:12px;color:#5a6b61">Keep this email private and do not share your password.</p></td></tr></table></td></tr></table></body></html>`;
+  return { subject, text, html };
+}
+
+module.exports = { confirmationEmail, passwordResetEmail, passwordChangedEmail, doctorInviteEmail, doctorCredentialsEmail, ARRIVE_NOTE, esc };

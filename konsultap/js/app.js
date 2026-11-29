@@ -982,13 +982,13 @@ function docForm(d) {
   const box = $('#docFormBox');
   box.innerHTML = `<form id="docForm" class="card inner"><h3>${edit ? 'Edit ' + esc(d.name) : 'Add a doctor'}</h3>
     <div class="cols"><label>Full name<input name="name" required maxlength="120" value="${esc(d ? d.name : '')}" placeholder="Dr. Juan Dela Cruz"></label><label>Room<input name="room" required maxlength="30" value="${esc(d ? d.room : '')}" placeholder="Clinic 6A"></label></div>
-    <div class="cols"><label>Department<select name="dept_id" required>${depts.map(x => `<option value="${x.id}" ${d && x.id === d.dept_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label><label>Email (optional)<input name="email" type="email" maxlength="190" value="${esc(d ? d.email || '' : '')}" placeholder="Optional"></label></div>
+    <div class="cols"><label>Department<select name="dept_id" required>${depts.map(x => `<option value="${x.id}" ${d && x.id === d.dept_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label><label>${edit ? 'Email' : 'Email (required — ID &amp; temporary password are sent here)'}<input name="email" type="email" maxlength="190" value="${esc(d ? d.email || '' : '')}" ${edit ? '' : 'required'} placeholder="doctor@example.com"></label></div>
     <fieldset class="fs"><legend>Working days</legend><div class="chk-row">${DAY_NAMES.map((n, i) => `<label><input type="checkbox" name="day" value="${i}" ${days.has(i) ? 'checked' : ''}> ${n}</label>`).join('')}</div></fieldset>
     <div class="cols"><label>Hours<select name="preset"><option value="full">Full day (7 AM to 5 PM)</option><option value="am">Morning (7 AM to 12 PM)</option><option value="pm">Afternoon (12 PM to 5 PM)</option><option value="custom">Custom hours</option></select></label>
       <div class="cols ${preset === 'custom' ? '' : 'hidden'}" id="customHrs"><label>From<select name="start_hour">${hrs(7, 16, d && d.start_hour != null ? d.start_hour : 8)}</select></label><label>To<select name="end_hour">${hrs(8, 17, d && d.end_hour != null ? d.end_hour : 12)}</select></label></div></div>
     ${edit ? '<p class="muted small">If the new schedule leaves booked patients without a doctor, you will be asked to confirm and they will be moved or emailed.</p>'
-      : `<div class="cols"><label>Password (8+ characters)<input type="password" name="password" minlength="8" maxlength="72" autocomplete="new-password" required placeholder="Set doctor's login password"></label><label>Confirm password<input type="password" name="confirm" minlength="8" maxlength="72" autocomplete="new-password" required placeholder="Re-enter password"></label></div>
-         <p class="muted small">The doctor will sign in using their assigned Doctor ID and this password (no email required).</p>`}
+      : `<div class="cols"><label>Temporary password (optional)<input type="password" name="password" minlength="8" maxlength="72" autocomplete="new-password" placeholder="Leave blank to auto-generate"></label><label>Confirm temporary password<input type="password" name="confirm" minlength="8" maxlength="72" autocomplete="new-password" placeholder="Only if you typed one"></label></div>
+         <p class="muted small">Their Doctor ID and temporary password will be emailed automatically. The doctor can sign in with it or use Forgot Password to set a new password.</p>`}
     <div class="row"><button class="btn g">${edit ? 'Save changes' : 'Add doctor'}</button><button type="button" class="btn o dark" data-close="1">Cancel</button></div><p class="msg" role="status"></p></form>`;
   const f = $('#docForm'), m = $('.msg', f); f.preset.value = preset;
   if (!edit) addPwToggles(f);
@@ -996,15 +996,15 @@ function docForm(d) {
   f.querySelector('[data-close]').onclick = () => { box.innerHTML = ''; };
   f.onsubmit = e => {
     e.preventDefault();
-    if (!edit && f.password.value !== f.confirm.value) { m.className = 'msg err'; m.textContent = 'The passwords do not match.'; f.confirm.focus(); return; }
+    if (!edit && f.password.value && f.password.value !== f.confirm.value) { m.className = 'msg err'; m.textContent = 'The passwords do not match.'; f.confirm.focus(); return; }
     busy(submitBtn(f), async () => {
       m.className = 'msg'; m.textContent = '';
       const body = { name: f.name.value.trim(), room: f.room.value.trim(), dept_id: +f.dept_id.value, email: f.email.value.trim(), days: [...f.querySelectorAll('[name=day]:checked')].map(x => +x.value) };
       if (f.preset.value === 'custom') { body.start_hour = +f.start_hour.value; body.end_hour = +f.end_hour.value; } else { body.shift = f.preset.value; body.start_hour = null; body.end_hour = null; }
-      if (!edit) { body.password = f.password.value; body.confirm = f.confirm.value; }
+      if (!edit && f.password.value) { body.password = f.password.value; body.confirm = f.confirm.value; }
       try {
         const r = await withConfirm(x => api(edit ? `/admin/doctors/${d.id}` : '/admin/doctors', edit ? 'PUT' : 'POST', { ...body, ...x }));
-        toast(edit ? 'Saved.' + moveNote(r) : `Doctor added. Doctor ID: ${r.doctor_code}. Password set — ready to sign in.`, 9000);
+        toast(edit ? 'Saved.' + moveNote(r) : `Doctor added (ID: ${r.doctor_code}). ` + (r.emailed ? `Doctor ID and temporary password emailed to ${body.email}.` : `Email not sent: ${r.email_note || 'check mail settings'}`), 9000);
         box.innerHTML = ''; await refreshDoctorsCache(); loadDocList();
       } catch (x) { m.className = 'msg err'; m.textContent = x.message; }
     });
